@@ -103,12 +103,34 @@ def lower_name(value: Union[enum.Enum, None]) -> Union[str, None]:
     return value.name.lower()
 
 
+DEVICE_META: dict[type, tuple[str, dict[str, dict[str, str]]]] = {
+    DcDcConverterData: ("electrical.converters", {
+        "chargingMode": {"description": "Charging mode"},
+        "chargerError": {"description": "Charger error"},
+        "chargerOffReason": {"description": "Charger off reason"},
+        "input.voltage": {"units": "V", "description": "Input voltage"},
+        "output.voltage": {"units": "V", "description": "Output voltage"},
+    }),
+    OrionXSData: ("electrical.converters", {
+        "chargingMode": {"description": "Charging mode"},
+        "chargerError": {"description": "Charger error"},
+        "chargerOffReason": {"description": "Charger off reason"},
+        "input.voltage": {"units": "V", "description": "Input voltage"},
+        "input.current": {"units": "A", "description": "Input current"},
+        "output.voltage": {"units": "V", "description": "Output voltage"},
+        "output.current": {"units": "A", "description": "Output current"},
+    }),
+}
+
+
 class SignalKScanner(Scanner):
     _devices: dict[str, ConfiguredDevice]
+    _meta_sent: set[str]
 
     def __init__(self, devices: dict[str, ConfiguredDevice]) -> None:
         super().__init__()
         self._devices = devices
+        self._meta_sent = set()
 
     def load_key(self, address: str) -> str:
         try:
@@ -151,6 +173,7 @@ class SignalKScanner(Scanner):
         }
         for data_type, transformer in transformers.items():
             if isinstance(data, data_type):
+                self.send_meta_once(type(data), id_)
                 values = transformer(bl_device, configured_device, data, id_)
                 delta = self.prepare_signalk_delta(bl_device, values)
                 logger.info(delta)
@@ -159,6 +182,28 @@ class SignalKScanner(Scanner):
                 return
         else:
             logger.debug("Unknown device", device)
+
+    def send_meta_once(self, data_type: type, id_: str) -> None:
+        if data_type not in DEVICE_META:
+            return
+        meta_key = f"{data_type.__name__}.{id_}"
+        if meta_key in self._meta_sent:
+            return
+        self._meta_sent.add(meta_key)
+        prefix, fields = DEVICE_META[data_type]
+        meta = [
+            {"path": f"{prefix}.{id_}.{key}", "value": value}
+            for key, value in fields.items()
+        ]
+        delta: SignalKDelta = {
+            "updates": [{
+                "timestamp": datetime.datetime.utcnow().isoformat() + "Z",
+                "meta": meta,
+            }]
+        }
+        logger.info(delta)
+        print(json.dumps(delta))
+        sys.stdout.flush()
 
     def prepare_signalk_delta(
         self, bl_device: BLEDevice, values: SignalKDeltaValues
